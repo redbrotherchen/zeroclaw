@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::autonomy::AutonomyLevel;
 use crate::autonomy::{DelegationMode, DelegationPolicy};
 use crate::policy::{default_allowed_commands, default_forbidden_paths};
+use crate::scattered_types::HistoryPrunerConfig;
 use crate::schema::{RiskProfileConfig, RuntimeProfileConfig, SkillsPromptInjectionMode};
 
 // ─────────────────────────────────────────────────────────────────────
@@ -242,7 +243,8 @@ fn tight_runtime() -> RuntimeProfileConfig {
         delegation_timeout_secs: Some(60),
         agentic_timeout_secs: Some(120),
         max_history_messages: Some(20),
-        max_context_tokens: Some(8_000),
+        max_context_tokens: Some(128_000),
+        context_compact_ratio: Some(0.9),
         compact_context: Some(true),
         parallel_tools: Some(false),
         tool_dispatcher: None,
@@ -251,6 +253,10 @@ fn tight_runtime() -> RuntimeProfileConfig {
         max_tool_result_chars: Some(8_000),
         keep_tool_context_turns: Some(2),
         memory_recall_limit: Some(3),
+        history_pruning: HistoryPrunerConfig {
+            max_tokens: 128_000,
+            ..HistoryPrunerConfig::default()
+        },
         ..RuntimeProfileConfig::default()
     }
 }
@@ -266,7 +272,8 @@ fn local_small_runtime() -> RuntimeProfileConfig {
         delegation_timeout_secs: Some(60),
         agentic_timeout_secs: Some(120),
         max_history_messages: Some(20),
-        max_context_tokens: Some(8_000),
+        max_context_tokens: Some(256_000),
+        context_compact_ratio: Some(0.8),
         compact_context: Some(true),
         parallel_tools: Some(false),
         tool_dispatcher: None,
@@ -277,14 +284,27 @@ fn local_small_runtime() -> RuntimeProfileConfig {
         memory_recall_limit: Some(3),
         prompt_injection_mode: Some(SkillsPromptInjectionMode::Compact),
         strict_tool_parsing: true,
+        history_pruning: HistoryPrunerConfig {
+            max_tokens: 256_000,
+            ..HistoryPrunerConfig::default()
+        },
         ..RuntimeProfileConfig::default()
     }
 }
 
 fn balanced_runtime() -> RuntimeProfileConfig {
-    // Schema default is already the Balanced shape. Use it directly so
-    // the preset can't drift from the schema default.
-    RuntimeProfileConfig::default()
+    // Balanced keeps schema-default operational shape but raises the context
+    // budget to 512k for large-context models.
+    RuntimeProfileConfig {
+        max_context_tokens: Some(512_000),
+        context_compact_ratio: Some(0.7),
+        compact_context: Some(true),
+        history_pruning: HistoryPrunerConfig {
+            max_tokens: 512_000,
+            ..HistoryPrunerConfig::default()
+        },
+        ..RuntimeProfileConfig::default()
+    }
 }
 
 fn unbounded_runtime() -> RuntimeProfileConfig {
@@ -298,8 +318,9 @@ fn unbounded_runtime() -> RuntimeProfileConfig {
         delegation_timeout_secs: Some(900),
         agentic_timeout_secs: Some(1_800),
         max_history_messages: Some(200),
-        max_context_tokens: Some(128_000),
-        compact_context: Some(false),
+        max_context_tokens: Some(1_024_000),
+        context_compact_ratio: Some(0.6),
+        compact_context: Some(true),
         parallel_tools: Some(true),
         tool_dispatcher: None,
         tool_call_dedup_exempt: vec![],
@@ -307,6 +328,10 @@ fn unbounded_runtime() -> RuntimeProfileConfig {
         max_tool_result_chars: Some(64_000),
         keep_tool_context_turns: Some(8),
         memory_recall_limit: Some(10),
+        history_pruning: HistoryPrunerConfig {
+            max_tokens: 1_024_000,
+            ..HistoryPrunerConfig::default()
+        },
         ..RuntimeProfileConfig::default()
     }
 }
@@ -600,11 +625,40 @@ mod tests {
     }
 
     #[test]
-    fn balanced_runtime_matches_schema_default() {
+    fn balanced_runtime_matches_schema_default_except_context_budget() {
         let preset = runtime_preset("balanced").unwrap();
-        let preset_values = (preset.values)();
+        let mut preset_values = (preset.values)();
         let schema_default = RuntimeProfileConfig::default();
-        assert_eq!(format!("{preset_values:?}"), format!("{schema_default:?}"),);
+        assert_eq!(preset_values.max_context_tokens, Some(512_000));
+        preset_values.max_context_tokens = schema_default.max_context_tokens;
+        preset_values.context_compact_ratio = schema_default.context_compact_ratio;
+        preset_values.compact_context = schema_default.compact_context;
+        preset_values.history_pruning.max_tokens = schema_default.history_pruning.max_tokens;
+        assert_eq!(format!("{preset_values:?}"), format!("{schema_default:?}"));
+    }
+
+    #[test]
+    fn context_preset_budgets() {
+        let tight = (runtime_preset("tight").unwrap().values)();
+        let local_small = (runtime_preset("local_small").unwrap().values)();
+        let balanced = (runtime_preset("balanced").unwrap().values)();
+        let unbounded = (runtime_preset("unbounded").unwrap().values)();
+        assert_eq!(tight.max_context_tokens, Some(128_000));
+        assert_eq!(local_small.max_context_tokens, Some(256_000));
+        assert_eq!(balanced.max_context_tokens, Some(512_000));
+        assert_eq!(unbounded.max_context_tokens, Some(1_024_000));
+        assert_eq!(tight.history_pruning.max_tokens, 128_000);
+        assert_eq!(local_small.history_pruning.max_tokens, 256_000);
+        assert_eq!(balanced.history_pruning.max_tokens, 512_000);
+        assert_eq!(unbounded.history_pruning.max_tokens, 1_024_000);
+        assert_eq!(tight.context_compact_ratio, Some(0.9));
+        assert_eq!(local_small.context_compact_ratio, Some(0.8));
+        assert_eq!(balanced.context_compact_ratio, Some(0.7));
+        assert_eq!(unbounded.context_compact_ratio, Some(0.6));
+        assert_eq!(tight.compact_context, Some(true));
+        assert_eq!(local_small.compact_context, Some(true));
+        assert_eq!(balanced.compact_context, Some(true));
+        assert_eq!(unbounded.compact_context, Some(true));
     }
 
     #[test]
@@ -621,7 +675,9 @@ mod tests {
         assert_eq!(values.delegation_timeout_secs, Some(60));
         assert_eq!(values.agentic_timeout_secs, Some(120));
         assert_eq!(values.max_history_messages, Some(20));
-        assert_eq!(values.max_context_tokens, Some(8_000));
+        assert_eq!(values.max_context_tokens, Some(256_000));
+        assert_eq!(values.history_pruning.max_tokens, 256_000);
+        assert_eq!(values.context_compact_ratio, Some(0.8));
         assert_eq!(values.compact_context, Some(true));
         assert_eq!(values.parallel_tools, Some(false));
         assert_eq!(values.max_system_prompt_chars, Some(8_000));
@@ -672,7 +728,7 @@ mod tests {
         assert!(resolved.resolved.strict_tool_parsing);
         assert_eq!(resolved.resolved.max_tool_iterations, 4);
         assert_eq!(resolved.resolved.max_history_messages, 20);
-        assert_eq!(resolved.resolved.max_context_tokens, Some(8_000));
+        assert_eq!(resolved.resolved.max_context_tokens, Some(256_000));
         assert!(resolved.resolved.compact_context);
         assert!(!resolved.resolved.parallel_tools);
         assert_eq!(resolved.resolved.max_system_prompt_chars, 8_000);

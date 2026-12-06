@@ -4189,7 +4189,7 @@ pub struct ResolvedRuntime {
     /// interpret this as complete turns; channel caches retain message rows.
     pub max_history_messages: usize,
     /// Optional operator context budget from `runtime_profiles.<name>.max_context_tokens`.
-    /// Without an opt-in ratio, `None` preserves the legacy 32,000-token budget.
+    /// Without an opt-in ratio, `None` preserves the legacy 128,000-token budget.
     /// With a ratio, `Some(n)` clamps the model-relative threshold down to `n`.
     /// Every positive result is also capped by the selected model capacity.
     /// `Some(0)` disables proactive token-budget trimming.
@@ -4394,7 +4394,7 @@ impl Default for ResolvedRuntime {
             max_execution_tree_iterations: None,
             max_history_messages: 50,
             max_context_tokens: None,
-            model_context_window: 32_000,
+            model_context_window: UNCONFIGURED_CONTEXT_WINDOW_FALLBACK,
             model_context_window_source: ModelContextWindowSource::CompatibilityFallback,
             context_compact_ratio: None,
             parallel_tools: false,
@@ -5848,7 +5848,7 @@ pub const TEMPERATURE_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 /// Anything reporting to an operator must call
 /// [`Config::configured_model_context_window`] and say "not configured" when it
 /// returns `None`, rather than echoing this value as the model's real capacity.
-pub const UNCONFIGURED_CONTEXT_WINDOW_FALLBACK: usize = 32_000;
+pub const UNCONFIGURED_CONTEXT_WINDOW_FALLBACK: usize = 1_024_000;
 
 /// The schema version whose on-disk layout moved `<install>/workspace/` into
 /// `<install>/agents/default/workspace/`. Later schema versions change no
@@ -16042,7 +16042,7 @@ pub struct RuntimeProfileConfig {
     /// inherits the default of 50.
     pub max_history_messages: Option<usize>,
     /// Maximum estimated tokens before proactive history trimming. `None`
-    /// preserves the legacy 32,000-token default when `context_compact_ratio`
+    /// preserves the legacy 128,000-token default when `context_compact_ratio`
     /// is unset. In ratio mode this remains an optional downward cap. Every
     /// positive effective value is capped by the selected model capacity. `0`
     /// disables proactive token-budget trimming.
@@ -31089,37 +31089,37 @@ mod tests {
     fn effective_context_budget_preserves_legacy_default_and_zero_sentinel() {
         use super::{ModelContextWindowSource, ResolvedRuntime};
 
-        // Ratio is opt-in: a large model keeps the established 32k default.
+        // Ratio is opt-in: a large model keeps the established 1M default.
         let r = ResolvedRuntime {
-            model_context_window: 200_000,
+            model_context_window: 2_000_000,
             ..ResolvedRuntime::default()
         };
-        assert_eq!(r.effective_context_budget(), 32_000);
+        assert_eq!(r.effective_context_budget(), 1_024_000);
 
         // Opting in to a ratio scales against the selected model window.
         let r = ResolvedRuntime {
-            model_context_window: 200_000,
+            model_context_window: 2_000_000,
             context_compact_ratio: Some(0.8),
             ..ResolvedRuntime::default()
         };
-        assert_eq!(r.effective_context_budget(), 160_000);
+        assert_eq!(r.effective_context_budget(), 1_600_000);
 
         // An explicit ceiling clamps ratio mode down.
         let r = ResolvedRuntime {
-            model_context_window: 200_000,
+            model_context_window: 2_000_000,
             max_context_tokens: Some(50_000),
             context_compact_ratio: Some(0.8),
             ..ResolvedRuntime::default()
         };
         assert_eq!(r.effective_context_budget(), 50_000);
 
-        // Invalid ratio behaves as unset and therefore preserves 32k.
+        // Invalid ratio behaves as unset and therefore preserves 1M.
         let r = ResolvedRuntime {
-            model_context_window: 200_000,
+            model_context_window: 2_000_000,
             context_compact_ratio: Some(0.0),
             ..ResolvedRuntime::default()
         };
-        assert_eq!(r.effective_context_budget(), 32_000);
+        assert_eq!(r.effective_context_budget(), 1_024_000);
 
         // Explicit zero remains the proactive-trimming disable sentinel.
         let r = ResolvedRuntime {
@@ -31130,7 +31130,7 @@ mod tests {
         };
         assert_eq!(r.effective_context_budget(), 0);
 
-        // The historical 32k input budget is clamped to the selected model's
+        // The historical 1M input budget is clamped to the selected model's
         // smaller capacity.
         let r = ResolvedRuntime {
             model_context_window: 8_000,
@@ -31168,12 +31168,12 @@ mod tests {
         // window operand is raised to it so capacity stays a hard invariant
         // while its provenance still reports "not configured".
         let r = ResolvedRuntime {
-            max_context_tokens: Some(1_000_000),
+            max_context_tokens: Some(2_000_000),
             ..ResolvedRuntime::default()
         };
         let limits = r.context_limits();
-        assert_eq!(limits.context_token_budget, 1_000_000);
-        assert_eq!(limits.model_context_window, 1_000_000);
+        assert_eq!(limits.context_token_budget, 2_000_000);
+        assert_eq!(limits.model_context_window, 2_000_000);
         assert_eq!(
             limits.model_context_window_source,
             ModelContextWindowSource::CompatibilityFallback
@@ -31182,15 +31182,15 @@ mod tests {
 
         // In ratio mode the explicit budget stands in for the unknown window.
         let r = ResolvedRuntime {
-            max_context_tokens: Some(1_000_000),
+            max_context_tokens: Some(2_000_000),
             context_compact_ratio: Some(0.8),
             ..ResolvedRuntime::default()
         };
-        assert_eq!(r.effective_context_budget(), 800_000);
+        assert_eq!(r.effective_context_budget(), 1_600_000);
 
         // A pruning threshold still pulls the honored budget down.
         let r = ResolvedRuntime {
-            max_context_tokens: Some(1_000_000),
+            max_context_tokens: Some(2_000_000),
             history_pruning: crate::scattered_types::HistoryPrunerConfig {
                 enabled: true,
                 max_tokens: 12_000,
@@ -31207,7 +31207,7 @@ mod tests {
         };
         let limits = r.context_limits();
         assert_eq!(limits.context_token_budget, 16_000);
-        assert_eq!(limits.model_context_window, 32_000);
+        assert_eq!(limits.model_context_window, 1_024_000);
     }
 
     #[::core::prelude::v1::test]
@@ -31235,9 +31235,9 @@ mod tests {
 
         // A budget above the stub is no longer clamped to it: the stub is not
         // model truth, and the operator's explicit value is better evidence.
-        let limits = ResolvedContextLimits::legacy_fallback(1_000_000);
-        assert_eq!(limits.context_token_budget, 1_000_000);
-        assert_eq!(limits.model_context_window, 1_000_000);
+        let limits = ResolvedContextLimits::legacy_fallback(2_000_000);
+        assert_eq!(limits.context_token_budget, 2_000_000);
+        assert_eq!(limits.model_context_window, 2_000_000);
         assert_eq!(
             limits.model_context_window_source,
             ModelContextWindowSource::CompatibilityFallback
@@ -31262,16 +31262,16 @@ mod tests {
                 tokens: UNCONFIGURED_CONTEXT_WINDOW_FALLBACK,
                 source: ModelContextWindowSource::CompatibilityFallback,
             },
-            1_000_000,
+            2_000_000,
         );
-        assert_eq!(limits.context_token_budget, 1_000_000);
-        assert_eq!(limits.model_context_window, 1_000_000);
+        assert_eq!(limits.context_token_budget, 2_000_000);
+        assert_eq!(limits.model_context_window, 2_000_000);
     }
 
     /// Mirrors the reported operator setup: a provider profile that declares `model`
     /// and `max_tokens` but no `context_window`, bound to a runtime profile
     /// with a large explicit `max_context_tokens`. The profile budget must
-    /// win over the 32,000 compatibility stub.
+    /// win over the 1,024,000 compatibility stub.
     #[::core::prelude::v1::test]
     fn unconfigured_provider_capacity_honors_explicit_profile_budget() {
         use super::{AliasedAgentConfig, Config, RuntimeProfileConfig};
@@ -31287,7 +31287,7 @@ mod tests {
         cfg.runtime_profiles.insert(
             "normal".to_string(),
             RuntimeProfileConfig {
-                max_context_tokens: Some(1_000_000),
+                max_context_tokens: Some(2_000_000),
                 ..RuntimeProfileConfig::default()
             },
         );
@@ -31303,8 +31303,8 @@ mod tests {
 
         let limits =
             cfg.resolved_context_limits_for_route("zerocode", "anthropic.clod", "claude-opus-5-5");
-        assert_eq!(limits.context_token_budget, 1_000_000);
-        assert_eq!(limits.model_context_window, 1_000_000);
+        assert_eq!(limits.context_token_budget, 2_000_000);
+        assert_eq!(limits.model_context_window, 2_000_000);
         assert_eq!(
             limits.model_context_window_source,
             super::ModelContextWindowSource::CompatibilityFallback
@@ -31315,7 +31315,7 @@ mod tests {
                 .expect("agent resolves")
                 .resolved
                 .effective_context_budget(),
-            1_000_000
+            2_000_000
         );
 
         // With the ratio also set, the explicit budget is the window operand.
@@ -31325,8 +31325,8 @@ mod tests {
             .context_compact_ratio = Some(0.8);
         let limits =
             cfg.resolved_context_limits_for_route("zerocode", "anthropic.clod", "claude-opus-5-5");
-        assert_eq!(limits.context_token_budget, 800_000);
-        assert_eq!(limits.model_context_window, 1_000_000);
+        assert_eq!(limits.context_token_budget, 1_600_000);
+        assert_eq!(limits.model_context_window, 2_000_000);
     }
 
     #[::core::prelude::v1::test]
@@ -31387,16 +31387,16 @@ mod tests {
 
         let unknown_override =
             cfg.resolved_context_limits_for_route("coder", "custom.large", "different-model");
-        assert_eq!(unknown_override.model_context_window, 32_000);
+        assert_eq!(unknown_override.model_context_window, 1_024_000);
         assert_eq!(
             unknown_override.model_context_window_source,
             super::ModelContextWindowSource::CompatibilityFallback
         );
-        assert_eq!(unknown_override.context_token_budget, 28_800);
+        assert_eq!(unknown_override.context_token_budget, 921_600);
     }
 
     /// The whole point of splitting the accessor: an operator-facing caller
-    /// must be able to tell "unconfigured" from a real 32,000, which a bare
+    /// must be able to tell "unconfigured" from a real 1,024,000, which a bare
     /// `usize` cannot express.
     #[::core::prelude::v1::test]
     fn configured_context_window_reports_unset_distinctly_from_the_fallback() {
@@ -31440,7 +31440,7 @@ mod tests {
     fn unconfigured_context_window_fallback_is_documented_stub_value() {
         // Pinned so a change to the stub is a deliberate, reviewed edit — the
         // value is load-bearing for trim budgets on unconfigured profiles.
-        assert_eq!(super::UNCONFIGURED_CONTEXT_WINDOW_FALLBACK, 32_000);
+        assert_eq!(super::UNCONFIGURED_CONTEXT_WINDOW_FALLBACK, 1_024_000);
     }
 
     #[::core::prelude::v1::test]

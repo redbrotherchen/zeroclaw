@@ -14315,7 +14315,7 @@ fn truncate_memory_previews(
 /// resolved `effective_context_budget`: the legacy absolute budget unless a
 /// profile explicitly opts into model-relative budgeting, with positive
 /// `history_pruning.max_tokens` values acting as an additional downward cap.
-/// Falls back to the legacy 32,000-token value when the agent can't be resolved.
+/// Falls back to the 1,024,000-token value when the agent can't be resolved.
 /// Emitted on the wire as `max_context_tokens`, preserving that field's original
 /// "budget the meter fills toward" meaning.
 #[cfg(test)]
@@ -14325,7 +14325,7 @@ fn context_usage_max_tokens(cfg: &zeroclaw_config::schema::Config, agent_alias: 
         .unwrap_or_else(|| cfg.effective_model_context_window(agent_alias) as u64)
 }
 
-/// Resolve the model's full context window (provider `context_window`, 32_000
+/// Resolve the model's full context window (provider `context_window`, 1_024_000
 /// fallback). Exposed on the wire as `model_context_window`, distinct from the
 /// trim budget, so a client can render capacity and budget separately.
 #[cfg(test)]
@@ -32543,10 +32543,10 @@ mod tests {
 
         // (runtime_profile.max_context_tokens, provider.context_window, expected)
         let cases: &[(Option<usize>, Option<usize>, u64)] = &[
-            (Some(128_000), None, 128_000), // unknown capacity never caps an explicit budget
-            (Some(128_000), Some(200_000), 128_000),
-            (None, Some(200_000), 32_000), // meter reads profile budget (32k), not provider window
-            (None, None, 32_000),          // hard stub
+            (Some(1_024_000), None, 1_024_000), // unknown capacity never caps an explicit budget
+            (Some(1_024_000), Some(2_000_000), 1_024_000),
+            (None, Some(2_000_000), 1_024_000), // meter reads profile budget (1M), not provider window
+            (None, None, 1_024_000),            // hard stub
         ];
 
         for (profile, window, expected) in cases {
@@ -32597,12 +32597,12 @@ mod tests {
                 *expected,
                 "resolution (profile={profile:?}, window={window:?})"
             );
-            // Sanity: model-window helper stays at 32k when provider has no context_window.
+            // Sanity: model-window helper stays at 1M when provider has no context_window.
             if window.is_none() {
                 assert_eq!(
                     cfg.effective_model_context_window("coder"),
-                    32_000,
-                    "model-window helper must stay at 32k stub without provider context_window"
+                    1_024_000,
+                    "model-window helper must stay at 1M stub without provider context_window"
                 );
             }
         }
@@ -32693,18 +32693,18 @@ mod tests {
     }
 
     /// Regression: RPC wire omits model_context_window when provider has
-    /// no explicit context_window — 32k stub leak.
+    /// no explicit context_window — stub leak.
     #[test]
     fn context_usage_notification_omits_model_window_when_provider_unset() {
         use std::collections::HashMap;
         use zeroclaw_config::schema::{AliasedAgentConfig, Config, RuntimeProfileConfig};
 
-        // The 128k profile budget is capped at the unknown-capacity 32k fallback.
+        // The 1M profile budget is not clamped by the unknown-capacity fallback.
         let mut runtime_profiles = HashMap::new();
         runtime_profiles.insert(
             "coding".to_string(),
             RuntimeProfileConfig {
-                max_context_tokens: Some(128_000),
+                max_context_tokens: Some(1_024_000),
                 ..RuntimeProfileConfig::default()
             },
         );
@@ -32769,7 +32769,7 @@ mod tests {
 
         assert_eq!(v["params"]["type"], "context_usage");
         assert_eq!(
-            v["params"]["max_context_tokens"], 128_000,
+            v["params"]["max_context_tokens"], 1_024_000,
             "an explicit profile budget is not clamped to the unknown-capacity stub (#10068)"
         );
         assert!(
@@ -33300,12 +33300,12 @@ mod tests {
 
     #[test]
     fn context_usage_preserves_legacy_budget_without_ratio() {
-        let mut cfg = cfg_with_window_and_cap(Some(200_000), None);
+        let mut cfg = cfg_with_window_and_cap(Some(2_000_000), None);
         cfg.runtime_profiles
             .get_mut("coding")
             .unwrap()
             .context_compact_ratio = None;
-        assert_eq!(context_usage_max_tokens(&cfg, "coder"), 32_000);
+        assert_eq!(context_usage_max_tokens(&cfg, "coder"), 1_024_000);
     }
 
     #[test]
@@ -33323,12 +33323,12 @@ mod tests {
     }
 
     /// With an explicit ratio and no provider `context_window`, capacity falls
-    /// back to 32k and the derived budget is 28.8k.
+    /// back to 1M and the derived budget is 921.6k.
     #[test]
-    fn context_usage_falls_back_to_32k_window() {
+    fn context_usage_falls_back_to_1m_window() {
         let cfg = cfg_with_provider_context_window(None);
-        assert_eq!(context_usage_model_window(&cfg, "coder"), 32_000);
-        assert_eq!(context_usage_max_tokens(&cfg, "coder"), 28_800);
+        assert_eq!(context_usage_model_window(&cfg, "coder"), 1_024_000);
+        assert_eq!(context_usage_max_tokens(&cfg, "coder"), 921_600);
     }
 
     /// Boundary regression: prove BOTH meter values survive the *wire* path, not
@@ -45890,7 +45890,10 @@ mod tests {
         let route = agent.resolved_route_for_test("hint:reasoning");
         assert_eq!(route.model, "batched-model");
         let limits = agent.context_limits_for_route(&route.provider_name, &route.model);
-        assert_eq!(limits.model_context_window, 32000);
+        // The batched route serves a different model than the provider profile's
+        // configured `old-model`, so the provider's 32000 window is not borrowed;
+        // capacity falls back to the compatibility stub.
+        assert_eq!(limits.model_context_window, 1_024_000);
     }
 
     /// A roster principal bound through the real local handshake (peer

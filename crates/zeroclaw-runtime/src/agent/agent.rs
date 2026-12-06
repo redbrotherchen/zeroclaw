@@ -19135,9 +19135,8 @@ mod tests {
         }
         zeroclaw_api::mock_tool_attribution!(SteerDuringTool);
 
-        // Answers the first request with a tool call and a usage report a
-        // thousand times its own estimate; any later request gets a plain
-        // answer.
+        // Answers the first request with a tool call and a usage report well
+        // above the 1M default budget; any later request gets a plain answer.
         struct UndercountedProvider {
             calls: Arc<AtomicUsize>,
         }
@@ -19179,7 +19178,7 @@ mod tests {
                         extra_content: None,
                     }],
                     usage: Some(zeroclaw_providers::traits::TokenUsage {
-                        input_tokens: Some(estimated as u64 * 1_000),
+                        input_tokens: Some(estimated as u64 * 100_000),
                         cached_input_tokens: None,
                         cache_creation_input_tokens: None,
                         output_tokens: Some(1),
@@ -21240,7 +21239,7 @@ mod tests {
         }
         let (budget, window) = terminal_usage
             .expect("a terminal Usage snapshot must fire even without provider usage");
-        // Default builder has no configured capacity -> 32k compatibility
+        // Default builder has no configured capacity -> 1M compatibility
         // fallback budget, and the window is omitted (not configured truth).
         assert_eq!(
             budget,
@@ -21362,7 +21361,7 @@ mod tests {
             .build()
             .expect("agent builder should succeed with valid config");
         // A resolver so the served route carries a configured window distinct
-        // from the 32k compatibility fallback; the terminal frame must carry it.
+        // from the 1M compatibility fallback; the terminal frame must carry it.
         agent.context_limits_resolver = Some(Arc::new(|_provider, _model| {
             zeroclaw_config::schema::ResolvedContextLimits {
                 model_context_window: 200_000,
@@ -21669,13 +21668,13 @@ vision_model_provider = "custom.vision"
             Some(200_000),
             "the first usage frame must carry the 200k text route it was served on"
         );
-        // No runtime profile in this config, so the budget is the legacy 32k
-        // default: under the text route's 200k capacity it survives unclamped,
+        // No runtime profile in this config, so the budget is the legacy 1M
+        // default: it exceeds the text route's 200k capacity and gets clamped,
         // which is what distinguishes it from the vision frame below.
         assert_eq!(
             first_budget,
-            Some(32_000),
-            "the legacy default budget fits under the text route's 200k capacity unclamped"
+            Some(200_000),
+            "the legacy default budget is clamped to the text route's 200k capacity"
         );
 
         let terminal_index = usage_frames
