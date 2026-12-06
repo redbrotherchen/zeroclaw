@@ -680,3 +680,78 @@ SIGN=1 GATEWAY=1 FNPACK_HOME="$WS/.fnpack-home" FNPACK=$(command -v fnpack) \
 - **同一 agent 的不同 channel 会话隔离历史，但共享工作目录、memory、skills、config**。
 - 所以 QQ 机器人 `ls` 看到 `/vol1/@appshare/ZeroClaw/.zeroclaw/agents/zeroclaw/workspace`（与当前会话相同）是**正确的**。
 - 若要让 QQ 用独立工作目录，需把 QQ 路由到另一 agent（如 `zeroclaw2`）或设 channel 级 workspace override（源码是否支持待查）。
+
+---
+
+## 8. 上游同步方案（2026-12-06 20:28 演练并确认）
+
+### 8.1 仓库结构（已实测）
+```
+origin  = https://github.com/zeroclaw-labs/zeroclaw   (上游，只读来源)
+gitee   = https://gitee.com/redbrother/zeroclaw       (自己的备份/发布)
+master  = 1c41470  [ahead origin/master by 1]        (所有改动集中在这一个提交)
+```
+关键事实：本地所有定制都集中在顶层单个提交 `1c41470`，因此"在上游新代码上重放一个补丁"即可，冲突面最小。
+
+### 8.2 隐患排查结果（2026-12-06 20:28 实测）
+| 项 | 结果 | 说明 |
+|---|---|---|
+| 浅克隆 (depth 1) | ⚠️ 原为 true | rebase 需要完整历史，必须先 `git fetch --unshallow origin master`（已执行，现在 false） |
+| 上游是否有新提交 | 无（2026-12-06 20:28 时） | `git rev-list --left-right --count origin/master...HEAD` = `0 1`；`git log HEAD..origin/master` 为空 |
+| rebase 演练 | ✅ 通过 | 在临时分支 `test-rebase-drill` 上 `git rebase origin/master` → `Current branch is up to date`，无冲突；演练后分支已删除 |
+| 冲突风险点 | 上游若改同样 5 个文件 | `presets.rs` / `schema.rs` / `agent.rs` / `dispatch.rs` / `PROJECT_MEMORY.md`；冲突时保留自己的值（见 8.4） |
+| patch 备份 | ✅ 已生成 | `workspace/zeroclaw-upstream-sync-patches/0001-feat-config-enlarge-runtime-context-budgets-and-add-.patch`（72KB），任何时刻可 `git am` 重放 |
+| force push 风险 | `git rebase` 改写历史 | 推 gitee 必须用 `--force-with-lease`，勿用裸 `--force` |
+
+### 8.3 标准同步流程（将来上游更新后执行）
+```bash
+WS=/vol1/@appshare/ZeroClaw/.zeroclaw/agents/zeroclaw/workspace
+cd "$WS/zeroclaw"
+
+# 0) 确保干净
+git status --short          # 必须为空；有未提交改动先 commit 或 stash
+
+# 1) 解除浅克隆（仅需一次；已解过可跳过，命令会报 "does not seem to be a shallow repository"）
+git fetch --unshallow origin master
+
+# 2) 拉上游
+git fetch origin master
+git log --oneline HEAD..origin/master    # 看上游到底更新了什么
+
+# 3) 把你的单个定制提交重放到最新上游之上
+git rebase origin/master
+# 若无冲突，直接到第 5 步
+
+# 4) 若冲突：逐个解决，原则见 8.4，然后
+git add <冲突文件>
+git rebase --continue
+# 想放弃：git rebase --abort
+
+# 5) 验证预设值没丢
+cargo test -p zeroclaw-config --lib presets::
+grep -n 'UNCONFIGURED_CONTEXT_WINDOW_FALLBACK' crates/zeroclaw-config/src/schema.rs
+
+# 6) 推到自己 Gitee（rebase 改写了历史）
+git push --force-with-lease gitee master
+```
+
+### 8.4 冲突解决原则（必须保留的自定义值）
+- `presets.rs` 四个预设：`max_context_tokens` 128k/256k/512k/1024k；`history_pruning.max_tokens` 对齐；`context_compact_ratio` 0.9/0.8/0.7/0.6；`compact_context = true`。
+- `schema.rs`：`UNCONFIGURED_CONTEXT_WINDOW_FALLBACK = 1_024_000`（同时是 `LEGACY_DEFAULT_CONTEXT_BUDGET`）。
+- 测试断言（agent.rs / dispatch.rs）随上面两个值调整。
+- 上游新增的其它改动一律保留，不要整文件覆盖回去。
+
+### 8.5 备选方案（cherry-pick，心理上更清晰）
+```bash
+git fetch --unshallow origin master && git fetch origin master
+git checkout -b sync-upstream origin/master
+git cherry-pick 1c41470
+# 冲突处理同上：git add ... && git cherry-pick --continue
+git branch -m master old-master      # 视情况替换本地 master
+git branch -m sync-upstream master
+git push --force-with-lease gitee master
+```
+
+### 8.6 同步后的连带动作
+- 源码预设变了 → 必须**重新编译两个架构** → 重打 tarball → 用 `LOCAL_TARBALL` 重出 fpk（版本号递增）。
+- 若只想避免冲突：可考虑把定制从"改源码默认值"迁移为"config.toml 覆盖"——运行时实际生效配置本就在 `/vol1/@appshare/ZeroClaw/.zeroclaw/config.toml`；但打包给新用户用时仍需源码默认值，届时需权衡。
