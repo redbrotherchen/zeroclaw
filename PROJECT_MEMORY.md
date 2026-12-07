@@ -755,3 +755,107 @@ git push --force-with-lease gitee master
 ### 8.6 同步后的连带动作
 - 源码预设变了 → 必须**重新编译两个架构** → 重打 tarball → 用 `LOCAL_TARBALL` 重出 fpk（版本号递增）。
 - 若只想避免冲突：可考虑把定制从"改源码默认值"迁移为"config.toml 覆盖"——运行时实际生效配置本就在 `/vol1/@appshare/ZeroClaw/.zeroclaw/config.toml`；但打包给新用户用时仍需源码默认值，届时需权衡。
+
+---
+
+## 10. memory-capture 记忆方案落地（2026-12-07 14:20）
+
+### 10.1 背景与决策
+- ZeroClaw 原生 `memory.auto_save` 每轮触发 LLM consolidation，解析失败时 fallback 为 200 字硬裁剪（`User: ...\nAssistant: ...` 截前 200 字符），产物难看且每轮烧 token。
+- 源码实证：consolidation 的开关就是 `auto_save`（`ws.rs:2444 if state.auto_save`），**没有**独立的 `[memory.consolidation] enabled` 开关（之前记的开关名是错的）。
+- 另一实证：ZeroClaw **不自动注入 daily notes** 到 system prompt（源码测试断言 "daily notes should not be auto-injected"），每日笔记是磁盘存档，靠 recall 按需检索。
+
+### 10.2 采纳方案（移植 PicoClaw memory-capture 技能思路）
+- 关闭 `auto_save = false`（`config.toml`，备份 `config.toml.bak.autosave-off-*`）——同时停掉每轮 user_msg 自动写和 LLM consolidation。
+- 新建共享技能 `shared/skills/default/memory-capture/`（ZeroClaw 版）：
+  - `scripts/refine_daily.py collect`：读 `data/sessions/sessions.db`（`sessions(id, session_key, role, content, created_at)`），归档原始证据到 `data/memory/inbox/evidence/raw-YYYYMMDD.json`，挡寒暄+去重 → `data/memory/inbox/candidates.json`（正文不截断）。
+  - **时间归属修正**：sessions.db 的 `created_at` 是批量写入时间不可靠；优先用消息正文里的 `[CURRENT DATE & TIME: YYYY-MM-DD HH:MM:SS]`；assistant 行沿用同 session_key 最近一条 user 的日期。
+  - agent 读 `reference/review-rules.md` + candidates → 写 `decisions.json`（过滤/合并/分级 S1-S4/摘要，证据锚点+数字校验）。
+  - `scripts/refine_daily.py apply`：校验锚点 → 渲染 `data/memory/daily/YYYY-MM-DD.md`（追加、`.daily_seen` 幂等）。
+  - `scripts/guard_memory_size.py --json`：检测 `agents/zeroclaw/workspace/MEMORY.md` 体积，>20KB 报 need_summary=true，只提醒不改写。
+- **与 PicoClaw 原版差异**：无 process hook（直接读 sqlite）；笔记路径 `data/memory/daily/YYYY-MM-DD.md`（非 `memory/YYYYMM/`）；ZeroClaw 不自动注入 daily notes。
+
+### 10.3 cron
+- `cron_add` 建了 `daily-memory-capture`：`50 4 * * *` Asia/Shanghai（每天 04:50，处理前一天），job_type=agent，isolated session，`uses_memory=false`，投递默认当前会话。
+- job id：`f70812a8-a20b-43c8-ae8e-c22e32cb095f`
+- 任务四步：collect → agent 读规则+候选写 decisions → apply → guard 提醒。
+
+### 10.4 验证结果
+- `collect`：按真实日期正确分日（12-05:5 条 / 12-06:162 条 / 12-07:198 条）。
+- 手写 2 keep + 1 discard 的 decisions → `apply --dry-run` 渲染正常（按 5 类分组、带 session_key/时间/S 级/理由）。
+- `apply` 真正落盘 → 再跑因 decisions 已归档自动跳过（幂等验证通过）。
+- guard 路径修正后指向 `agents/zeroclaw/workspace/MEMORY.md`（740 bytes，OK）。
+- 测试产物（测试笔记/inbox/cand-*.json）已清理；正式产出从 04:50 cron 开始。
+
+### 10.5 注意事项
+- 所有 env 路径有 safe_path 白名单（限制在 `<WS>` 内）。
+- 数字断言必须有证据支撑，否则 apply 丢弃该条。
+- 每日笔记靠 recall 检索，不会自动进 prompt（这是 ZeroClaw 与 PicoClaw 的关键差异）。
+- 想看清某天产出：`cat data/memory/daily/YYYY-MM-DD.md`；想补跑：`MEMORY_CAPTURE_TARGET_DATE=YYYY-MM-DD` 传给 collect/apply（必须同一个值）。
+
+### 10.6 历史原文一次性导出 + origin/daily 分离（14:42）
+- 需求：把前几天的对话**完整原文**导出（零 token，不要 agent 审阅），且与 cron 的精炼笔记分开存放。
+- `scripts/export_raw_daily.py`：从 sessions.db 按真实日期导出 user+assistant 原文，**幂等追加模式**（每条消息带稳定 id `<!-- msg:... -->`，已有跳过、新消息追加），产出：
+  - `data/memory/origin/2026-12-05.md` (5 条, 2K)
+  - `data/memory/origin/2026-12-06.md` (157 条, 130K)
+  - `data/memory/origin/2026-12-07.md` (45 条, 48K) —— 共 207 条
+  - 格式：`<!-- msg:id -->` + `## [时间] 用户/助手 \`session_key\`` + 原文（id 用于幂等去重）；时间归属同 10.2（正文时间戳优先，assistant 沿用配对 user）。
+- **目录分工**：`origin/YYYY-MM-DD.md` = 完整原文（供 agent 需要时直接读）；`daily/YYYY-MM-DD.md` = 每天 04:50 cron 审阅后的精炼笔记（agent 审阅从明天开始）。两者互不覆盖。
+- 脚本用法：`python3 scripts/export_raw_daily.py [YYYY-MM-DD ...]` 幂等追加（不带参数导全部）；`--dry-run` 预览；`--rebuild` 从 DB 全量重建（格式升级/去重时用）。
+- 踩坑与最终方案：初版纯追加导致重跑重复（2K→3.9K）→ 改覆盖模式 → 用户指出覆盖会丢新消息 → 最终改为**幂等追加**：每条消息块嵌 `<!-- msg:<sha1[:16]> -->` 稳定 id（基于 session_key+role+time+content），写入前读已有 id 集合只追加新的。验证：rebuild 后 207 条/3 天，再跑 0 新增；插一条测试消息只追加 1 条，删除测试行并清理文件后恢复 5/157/45。
+
+---
+
+## 11. 源码级待修问题（下次不得不重编译源码时顺手修）
+
+> 这两个问题当前用**外部技能 + cron 绕过**（见第 10 章），但根子在源码。哪天因为上游同步/其它改动必须重新编译两个架构时，把这些一起改掉，就能从根上解决，不再依赖外部脚本。
+
+### 11.1 问题一：consolidation 与 auto_save 共用一个开关，无法单独关掉
+- **现象**：想"关掉每轮 LLM consolidation，但保留 auto_save 即时写 user_msg"——**配置上做不到**。
+- **源码实证**：
+  - `crates/zeroclaw-gateway/src/ws.rs:2444`：`if state.auto_save { ... consolidate_turn(...) }` —— consolidation 挂在 `auto_save` 分支里。
+  - `ws.rs:2499/2503` 的 else 分支只打 "WS memory consolidation skipped" DEBUG 日志，没有别的开关。
+  - 全仓库搜 `consolidation.enabled` / `enable_consolidation` **不存在**；配置里只有 `consolidation_extract_facts`（那是"是否提取 Core 事实"，不是总开关）。
+  - `state.auto_save` 来自 config 的 `[memory] auto_save`。
+- **后果**：`auto_save = true` → 每轮都调 LLM consolidation（烧 token）；失败时 `parse_consolidation_response` fallback 把 `User: ...\nAssistant: ...` **硬裁到 200 字节 + "…"**（`crates/zeroclaw-memory/src/consolidation.rs:443-464`，测试 `:516 fallback_truncates_long_text` 钉死 200 字节行为）——就是那种半句话的难看记录。
+- **想要的开关语义**：
+  - `auto_save`（写 user_msg 原文）与 `consolidation.enabled`（每轮 LLM 摘要）**分离**；
+  - 关掉 consolidation 时，daily 里不再出现 `daily_...` 摘要条目，但 user_msg 仍即时落盘。
+- **建议改法**（重编译时）：
+  1. 在 `MemoryConfig`（`schema.rs` `~13432` 附近，与 `consolidation_extract_facts` 并列）新增字段，例如 `consolidation_enabled: bool`（默认保持 `true`，向后兼容现状）。
+  2. `ws.rs:2444` 改为 `if state.auto_save && config.memory.consolidation_enabled { ... consolidate ... }`，或把 consolidation 拆成独立 `if`。
+  3. channels orchestrator 里对应的 post-turn consolidation 同样加这个 gate（搜 `consolidate_turn` 的另一处调用点）。
+  4. 加测试：`auto_save=true, consolidation_enabled=false` 时只写 user_msg、不调 LLM。
+  5. config 模板/文档同步该字段（当前本机 `config.toml` 回滚计划：重编译后若要恢复细粒度控制，先删掉外部 workaround，把 `auto_save` 按需要打开）。
+
+### 11.2 问题二：auto_save = true 无法把 User + Assistant 原文直接写进 Daily
+- **现象**：`auto_save = true` 时 Daily（`data/memory/YYYY-MM-DD.md`）里只有 `- **user_msg**: <用户原文>`，**助手回复不落盘**。
+- **源码实证**：
+  - `crates/zeroclaw-memory/src/lib.rs:222-225` `is_user_autosave_key` 只认 `user_msg*`；`:217-220` `is_assistant_autosave_key` 只认 `assistant_resp*` 且注释明确"treated as untrusted context and should not be re-injected"。
+  - 测试 `auto_save_stores_only_user_messages_in_memory` 明确断言 assistant 不进 autosave。
+  - assistant 回复**只**通过 consolidation 的 `User: {}\nAssistant: {}`（`consolidation.rs:70`）进 `history_entry`，而那条路现在被 11.1 的问题污染（200 字硬裁）。
+- **设计意图**（不要误改）：autosave 只存"用户权威输入"，assistant 生成物默认不进记忆以防污染 recall。
+- **想要的选项**：加一个**显式 opt-in**：`[memory] autosave_full_turn = true` 时，把完整 `User: ...\nAssistant: ...` 原文（不摘要、不裁剪）写成一条 Daily 记忆；默认 `false` 保持现有语义。
+- **建议改法**（重编译时）：
+  1. `MemoryConfig` 新增 `autosave_full_turn: bool`（默认 `false`）。
+  2. autosave 写 user_msg 的同一处（搜 `store(... "user_msg" ...)` 的调用点），当 `autosave_full_turn=true` 时，额外把 `format!("User: {}\nAssistant: {}", user, assistant)` 以 `MemoryCategory::Daily`、key 形如 `turn_raw_YYYYMMDD_<seq>` 写入（**原文不截断**）。
+  3. 加测试：开关关闭时行为不变；开启时 Daily 里出现完整 user+assistant 且长度 > 200。
+  4. 与 11.1 联动：`autosave_full_turn=true` 可作为 consolidation 的替代方案——此时建议 `consolidation_enabled=false`，Daily 由原文填充，不再有摘要条目。
+- **当前外部 workaround**：第 10 章的 `export_raw_daily.py` 把原文写进 `data/memory/origin/YYYY-MM-DD.md`（幂等追加），cron 的精炼笔记写 `daily/`；源码修好后可评估是否撤掉这套 workaround。
+
+### 11.3 重编译后的回归清单
+- [ ] `auto_save=true, consolidation_enabled=false`：daily 只有 user_msg，无 LLM 调用（看日志无 "consolidation" 调用）。
+- [ ] `autosave_full_turn=true`：daily 出现完整 `User: ...\nAssistant: ...`，长度 > 200，无 "…" 截断。
+- [ ] 两个开关默认 false/true 的向后兼容：现有配置不改时行为与本次改动前一致。
+- [ ] 重新编译两个架构 → 重打 tarball → 重出 fpk（版本号递增）。
+
+### 11.4 工具迭代次数默认值调整（2026-12-07）
+- **需求**：源码默认预设改为 tight 60 / local_small 80 / balanced 100 / unbounded 200，全局默认 200。**当前 config.toml 不改**（agent 立即生效值保持原样：zeroclaw=unbounded 100 轮、spawn1=balanced 实际 10 轮）。
+- **`max_tool_iterations` 语义**：profile 里 `>0` 为权威值；`0` 是哨兵表示"继承全局默认"（`schema.rs:4991-4995`）。全局回退原先 10 → 现 200。
+- **改动（2 个源码文件）**：
+  - `presets.rs`：`tight_runtime` 10→60；`local_small_runtime` 4→80；`balanced_runtime` 从继承默认改为显式 `max_tool_iterations: 100`；`unbounded_runtime` 100→200。
+  - `schema.rs`：`ResolvedRuntime::default()` 10→200（:4380）；`effective_max_tool_iterations` 的 `unwrap_or(10)`→`unwrap_or(200)`（:4995）。`RuntimeProfileConfig::default()` 的 0 保持不动（继承哨兵语义）。
+  - 注意：`RuntimeProfileConfig::default()`(:16014) 的 `max_tool_iterations: 0` **不能改**——那是"未设=继承"的哨兵，不是限制值。
+- **同步更新的测试断言**：presets.rs 的 local_small(4→80) ×2、context_preset_budgets 新增四个迭代断言、balanced 默认一致性测试加 max_tool_iterations 归一化；schema.rs 的 4 处默认值断言 10→200（:37230/:37300/:37392/:37538）。`47978` 的显式 5 不动。
+- **验证**：`cargo test -p zeroclaw-config --lib` 2101 passed；`cargo test -p zeroclaw-runtime --lib` 6322 passed (10 ignored)。
+- **生效时机**：源码改动只在下次重新编译时生效（两个架构二进制需重编、重出 fpk）；当前已运行的 daemon 仍用旧值。

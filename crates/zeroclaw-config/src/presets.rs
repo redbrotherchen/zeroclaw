@@ -235,7 +235,7 @@ pub fn recommended_runtime_preset(recommendation: Option<&str>) -> Option<&'stat
 fn tight_runtime() -> RuntimeProfileConfig {
     RuntimeProfileConfig {
         agentic: false,
-        max_tool_iterations: 10,
+        max_tool_iterations: 60,
         max_actions_per_hour: 10,
         max_cost_per_day_cents: 100,
         shell_timeout_secs: 30,
@@ -264,7 +264,7 @@ fn tight_runtime() -> RuntimeProfileConfig {
 fn local_small_runtime() -> RuntimeProfileConfig {
     RuntimeProfileConfig {
         agentic: true,
-        max_tool_iterations: 4,
+        max_tool_iterations: 80,
         max_actions_per_hour: 10,
         max_cost_per_day_cents: 100,
         shell_timeout_secs: 30,
@@ -296,6 +296,7 @@ fn balanced_runtime() -> RuntimeProfileConfig {
     // Balanced keeps schema-default operational shape but raises the context
     // budget to 512k for large-context models.
     RuntimeProfileConfig {
+        max_tool_iterations: 100,
         max_context_tokens: Some(512_000),
         context_compact_ratio: Some(0.7),
         compact_context: Some(true),
@@ -310,7 +311,7 @@ fn balanced_runtime() -> RuntimeProfileConfig {
 fn unbounded_runtime() -> RuntimeProfileConfig {
     RuntimeProfileConfig {
         agentic: true,
-        max_tool_iterations: 100,
+        max_tool_iterations: 200,
         max_actions_per_hour: u32::MAX,
         max_cost_per_day_cents: u32::MAX,
         shell_timeout_secs: 600,
@@ -634,6 +635,7 @@ mod tests {
         preset_values.context_compact_ratio = schema_default.context_compact_ratio;
         preset_values.compact_context = schema_default.compact_context;
         preset_values.history_pruning.max_tokens = schema_default.history_pruning.max_tokens;
+        preset_values.max_tool_iterations = schema_default.max_tool_iterations;
         assert_eq!(format!("{preset_values:?}"), format!("{schema_default:?}"));
     }
 
@@ -659,6 +661,10 @@ mod tests {
         assert_eq!(local_small.compact_context, Some(true));
         assert_eq!(balanced.compact_context, Some(true));
         assert_eq!(unbounded.compact_context, Some(true));
+        assert_eq!(tight.max_tool_iterations, 60);
+        assert_eq!(local_small.max_tool_iterations, 80);
+        assert_eq!(balanced.max_tool_iterations, 100);
+        assert_eq!(unbounded.max_tool_iterations, 200);
     }
 
     #[test]
@@ -667,7 +673,7 @@ mod tests {
         let values = (preset.values)();
 
         assert!(values.agentic);
-        assert_eq!(values.max_tool_iterations, 4);
+        assert_eq!(values.max_tool_iterations, 80);
         assert_eq!(values.max_actions_per_hour, 10);
         assert_eq!(values.max_cost_per_day_cents, 100);
         assert_eq!(values.shell_timeout_secs, 30);
@@ -726,7 +732,7 @@ mod tests {
             .expect("agent should resolve");
 
         assert!(resolved.resolved.strict_tool_parsing);
-        assert_eq!(resolved.resolved.max_tool_iterations, 4);
+        assert_eq!(resolved.resolved.max_tool_iterations, 80);
         assert_eq!(resolved.resolved.max_history_messages, 20);
         assert_eq!(resolved.resolved.max_context_tokens, Some(256_000));
         assert!(resolved.resolved.compact_context);
