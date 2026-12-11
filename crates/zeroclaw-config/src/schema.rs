@@ -4390,7 +4390,7 @@ impl Default for ResolvedRuntime {
     fn default() -> Self {
         Self {
             compact_context: true,
-            max_tool_iterations: 200,
+            max_tool_iterations: 400,
             max_execution_tree_iterations: None,
             max_history_messages: 50,
             max_context_tokens: None,
@@ -5005,7 +5005,7 @@ impl Config {
         self.runtime_profile_for_agent(agent_alias)
             .map(|p| p.max_tool_iterations)
             .filter(|&v| v > 0)
-            .unwrap_or(200)
+            .unwrap_or(400)
     }
 
     #[must_use]
@@ -16132,7 +16132,7 @@ impl Default for RuntimeProfileConfig {
             agentic: false,
             max_tool_iterations: 0,
             max_execution_tree_iterations: None,
-            max_actions_per_hour: 20,
+            max_actions_per_hour: 100,
             max_cost_per_day_cents: 500,
             shell_timeout_secs: 60,
             shell_max_memory_mb: 0,
@@ -37696,7 +37696,7 @@ reasoning_effort = "turbo"
     async fn agent_config_defaults() {
         let cfg = AliasedAgentConfig::default();
         assert!(cfg.resolved.compact_context);
-        assert_eq!(cfg.resolved.max_tool_iterations, 200);
+        assert_eq!(cfg.resolved.max_tool_iterations, 400);
         assert_eq!(cfg.resolved.max_execution_tree_iterations, None);
         assert_eq!(cfg.resolved.max_history_messages, 50);
         assert!(!cfg.resolved.parallel_tools);
@@ -37766,7 +37766,7 @@ strict_tool_parsing = true
             .agents
             .get("default")
             .expect("[agents.default] parses into agents map");
-        assert_eq!(agent.resolved.max_tool_iterations, 200);
+        assert_eq!(agent.resolved.max_tool_iterations, 400);
         assert_eq!(agent.resolved.tool_dispatcher, "auto");
         assert!(!agent.resolved.strict_tool_parsing);
     }
@@ -37858,7 +37858,7 @@ max_history_messages = 80
 runtime_profile = "fast"
 "#;
         let parsed = parse_test_config(raw);
-        assert_eq!(parsed.effective_max_tool_iterations("default"), 200);
+        assert_eq!(parsed.effective_max_tool_iterations("default"), 400);
     }
 
     #[test]
@@ -38004,7 +38004,7 @@ runtime_profile = "long_turn"
     #[test]
     async fn default_runtime_profile_history_cap_remains_50() {
         let parsed = parse_test_config("");
-        assert_eq!(parsed.effective_max_tool_iterations("default"), 200);
+        assert_eq!(parsed.effective_max_tool_iterations("default"), 400);
         assert_eq!(parsed.effective_max_history_messages("default"), 50);
         assert_eq!(
             parsed.effective_structured_max_history_messages("default"),
