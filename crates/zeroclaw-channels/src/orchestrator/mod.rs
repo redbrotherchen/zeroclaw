@@ -272,7 +272,7 @@ const MIN_CHANNEL_MESSAGE_TIMEOUT_SECS: u64 = 30;
 #[cfg(test)]
 const CHANNEL_MESSAGE_TIMEOUT_SECS: u64 = 300;
 /// Cap timeout scaling so large max_tool_iterations values do not create unbounded waits.
-const CHANNEL_MESSAGE_TIMEOUT_SCALE_CAP: u64 = 4;
+const CHANNEL_MESSAGE_TIMEOUT_SCALE_CAP: u64 = 200;
 const CHANNEL_TYPING_REFRESH_INTERVAL_SECS: u64 = 4;
 // matrix-sdk typing notices expire after four seconds and suppress resends for
 // the first three seconds. Refresh between those boundaries while the

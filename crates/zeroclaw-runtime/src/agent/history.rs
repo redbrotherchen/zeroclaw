@@ -10,7 +10,7 @@ use zeroclaw_providers::multimodal::message_image_summary;
 /// Default complete-turn retention limit. Prefer passing the config-driven
 /// value via `run_tool_call_loop`; this constant is only used when callers omit
 /// the parameter. The name is retained for config compatibility.
-pub const DEFAULT_MAX_HISTORY_MESSAGES: usize = 50;
+pub const DEFAULT_MAX_HISTORY_MESSAGES: usize = 100;
 
 /// Returns the largest UTF-8 character boundary at or before `index`.
 ///

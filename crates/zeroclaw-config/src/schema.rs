@@ -4392,7 +4392,7 @@ impl Default for ResolvedRuntime {
             compact_context: true,
             max_tool_iterations: 400,
             max_execution_tree_iterations: None,
-            max_history_messages: 50,
+            max_history_messages: 100,
             max_context_tokens: None,
             model_context_window: UNCONFIGURED_CONTEXT_WINDOW_FALLBACK,
             model_context_window_source: ModelContextWindowSource::CompatibilityFallback,
@@ -5025,7 +5025,7 @@ impl Config {
     pub fn effective_max_history_messages(&self, agent_alias: &str) -> usize {
         self.runtime_profile_for_agent(agent_alias)
             .and_then(|p| p.max_history_messages)
-            .unwrap_or(50)
+            .unwrap_or(100)
     }
 
     /// Resolve the whole-turn history cap used by structured `Agent` sessions.
@@ -7364,7 +7364,7 @@ pub struct PacingConfig {
     #[serde(default)]
     pub loop_ignore_tools: Vec<String>,
 
-    /// Override for the hardcoded timeout scaling cap (default: 4).
+    /// Override for the hardcoded timeout scaling cap (default: 200).
     /// The channel message timeout budget is computed as:
     ///   `message_timeout_secs * min(max_tool_iterations, message_timeout_scale_max)`
     /// Raising this value lets long multi-step tasks with slow local models
@@ -7378,18 +7378,18 @@ pub struct PacingConfig {
     pub loop_detection_enabled: bool,
 
     /// Sliding window size for the pattern-based loop detector.
-    /// Defaults to 20.
+    /// Defaults to 50.
     #[serde(default = "default_loop_detection_window_size")]
     pub loop_detection_window_size: usize,
 
     /// Number of consecutive identical tool+args calls before the first
-    /// escalation (Warning). Defaults to 3.
+    /// escalation (Warning). Defaults to 10.
     #[serde(default = "default_loop_detection_max_repeats")]
     pub loop_detection_max_repeats: usize,
 
     /// Number of same-tool calls with differing arguments but byte-identical
     /// results before the first no-progress escalation (Warning). This pattern
-    /// caps at Block — it never terminates the turn. Defaults to 5.
+    /// caps at Block — it never terminates the turn. Defaults to 20.
     #[serde(default = "default_loop_detection_no_progress_min_calls")]
     pub loop_detection_no_progress_min_calls: usize,
 }
@@ -7399,15 +7399,15 @@ fn default_loop_detection_enabled() -> bool {
 }
 
 fn default_loop_detection_window_size() -> usize {
-    20
+    50
 }
 
 fn default_loop_detection_max_repeats() -> usize {
-    3
+    10
 }
 
 fn default_loop_detection_no_progress_min_calls() -> usize {
-    5
+    20
 }
 
 impl Default for PacingConfig {
@@ -37698,7 +37698,7 @@ reasoning_effort = "turbo"
         assert!(cfg.resolved.compact_context);
         assert_eq!(cfg.resolved.max_tool_iterations, 400);
         assert_eq!(cfg.resolved.max_execution_tree_iterations, None);
-        assert_eq!(cfg.resolved.max_history_messages, 50);
+        assert_eq!(cfg.resolved.max_history_messages, 100);
         assert!(!cfg.resolved.parallel_tools);
         assert_eq!(cfg.resolved.tool_dispatcher, "auto");
         assert!(!cfg.resolved.strict_tool_parsing);
@@ -37927,13 +37927,13 @@ max_tool_iterations = 100
 runtime_profile = "long_turn"
 "#;
         let parsed = parse_test_config(raw);
-        assert_eq!(parsed.effective_max_history_messages("default"), 50);
+        assert_eq!(parsed.effective_max_history_messages("default"), 100);
         assert_eq!(
             parsed.effective_structured_max_history_messages("default"),
-            50
+            100
         );
         let agent = parsed.resolved_agent_config("default").unwrap();
-        assert_eq!(agent.resolved.max_history_messages, 50);
+        assert_eq!(agent.resolved.max_history_messages, 100);
     }
 
     #[test]
@@ -37996,19 +37996,19 @@ runtime_profile = "long_turn"
 
         assert_eq!(
             config.effective_structured_max_history_messages("default"),
-            50
+            100
         );
-        assert_eq!(config.effective_max_history_messages("default"), 50);
+        assert_eq!(config.effective_max_history_messages("default"), 100);
     }
 
     #[test]
-    async fn default_runtime_profile_history_cap_remains_50() {
+    async fn default_runtime_profile_history_cap_remains_100() {
         let parsed = parse_test_config("");
         assert_eq!(parsed.effective_max_tool_iterations("default"), 400);
-        assert_eq!(parsed.effective_max_history_messages("default"), 50);
+        assert_eq!(parsed.effective_max_history_messages("default"), 100);
         assert_eq!(
             parsed.effective_structured_max_history_messages("default"),
-            50
+            100
         );
     }
     #[test]
@@ -49961,9 +49961,9 @@ channel = "notion"
 
         // Verify concrete values so a silent change to the defaults is caught.
         assert!(from_toml.loop_detection_enabled, "default should be true");
-        assert_eq!(from_toml.loop_detection_window_size, 20);
-        assert_eq!(from_toml.loop_detection_max_repeats, 3);
-        assert_eq!(from_toml.loop_detection_no_progress_min_calls, 5);
+        assert_eq!(from_toml.loop_detection_window_size, 50);
+        assert_eq!(from_toml.loop_detection_max_repeats, 10);
+        assert_eq!(from_toml.loop_detection_no_progress_min_calls, 20);
     }
 
     // ── Docker baked config template ────────────────────────────
