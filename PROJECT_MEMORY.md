@@ -859,3 +859,28 @@ git push --force-with-lease gitee master
 - **同步更新的测试断言**：presets.rs 的 local_small(4→80) ×2、context_preset_budgets 新增四个迭代断言、balanced 默认一致性测试加 max_tool_iterations 归一化；schema.rs 的 4 处默认值断言 10→200（:37230/:37300/:37392/:37538）。`47978` 的显式 5 不动。
 - **验证**：`cargo test -p zeroclaw-config --lib` 2101 passed；`cargo test -p zeroclaw-runtime --lib` 6322 passed (10 ignored)。
 - **生效时机**：源码改动只在下次重新编译时生效（两个架构二进制需重编、重出 fpk）；当前已运行的 daemon 仍用旧值。
+
+## 13. 官方 tarball 的三个二进制说明（2026-12-07 21:11）
+- **现象**：官方 `zeroclaw-aarch64-unknown-linux-musl.tar.gz` 除主程序外还带 `zerocode` / `zerorelay` 两个二进制。
+- **三者定位**（源码实证，均在 workspace members 里）：
+  | 二进制 | 源码 | 作用 |
+  |---|---|---|
+  | `zeroclaw` | `src/main.rs` | 主程序：daemon / gateway / agent 运行时。我们打包用的就是它 |
+  | `zerocode` | `apps/zerocode/` | 交互式 TUI 配置管理器（`Interactive TUI config manager for ZeroClaw`），通过本地 RPC/UDS socket 连 daemon 改配置 / 管 agent / 看日志 / 主题快捷键。依赖 ratatui+inkjet，体积不小 |
+  | `zerorelay` | `apps/zerorelay/` | 独立盲中继（relay），把 client↔daemon 的 mTLS 流量隧道转发，默认不解密；可选浏览器 enrollment frontdoor。用于远程 / WSS 场景 |
+- **对我们打包的结论**：fpk 只打 `zeroclaw` 一个是对的，不是漏打包——飞牛场景是本机服务 + 统一网关 Web UI（配置在网页做，不需要 TUI），也不跨机器远程 WSS（不需要 relay）。带上另外两个只会白增包体积。
+- **何时才需要**：若以后要在 NAS 上 SSH 用 TUI 管理 → 补 `zerocode`；若要做远程 WSS 中继 → 补 `zerorelay`。届时需在 tarball 里加 `cargo build --release --bin zerocode --bin zerorelay` 的产物。
+- **musl 版验证备忘**：官方 musl tarball 是静态链接（零动态依赖），用户实测可在 Debian10 / UOS 的 aarch64 上跑；我们的自编包是 glibc 版给 fnOS 用。musl 交叉环境等官方升级后再搭（见第 12 章）。
+
+## 14. 上游 v0.9.1 同步（2026-12-14）
+- **上游推进**：origin/master 从 v0.9.0 的 `2c852f852` → v0.9.1 的 `e4cf0da26`（中间 164 个提交到 rebase 点；v0.9.0..v0.9.1 共 536 commits / 77 contributors）。fetch 时拉到 v0.9.1 等新 tag。
+- **v0.9.1 更新日志要点**（`CHANGELOG-next.md`，完整标题 # ZeroClaw v0.9.1）：
+  - **ZeroCode**：运行中 turn 可 steer（Enter 在步骤间把后续消息送进当前 turn，#11621）；重启恢复会话（#11727）；ACP `_zeroclaw/session/steer`（#12651）。
+  - **Telegram**：`trusted_groups` 群信任 + topic（`chat_id:thread_id`，#12592/#13089）；`rich_messages` 富文本（#11862）。
+  - **新 provider（8 个）**：模型 Antigravity CLI（替代退役的 gemini_cli）、LowRefusal/Obscurify.ai/bf16.ai/Cheaper Inference；搜索 Firecrawl/Parallel/Autom/Sofya。
+  - **Dashboard**：自动生成会话标题（#13174）；`/agent/<alias>?q=` 与 `/agent/<alias>/new`（#12898/#13221）；麦克风/扬声器。
+  - **安全/校验收紧**：shell 参数 `://` 也走 workspace 路径检查（GHSA-c465-588p-7gpc）；glob_search 对 `~/`/盘符 pattern 走 allowed-root（#13120，这跟当前会话工具描述一致）；未知 `runtime.kind` 直接拒绝（cloudflare 退役）；MCP 参数走文件策略。
+  - ** Breaking Changes（跟我们相关）**：内置 `zeroclaw` docs skill 默认关闭，要保留需在 runtime profile 设 `builtin_skills = true`（#13203）——注意这会吞掉技能发现；IRC/Twitch 移到插件、gemini_cli provider/tool 退役、voice duplex 协议移除、证书 ledger v2→v4（降级 v0.9.0 需手工降权）。
+  - **crate 重构**：zeroclaw-runtime 拆出 zeroclaw-i18n / observability / security / service / tunnel（#12697 系列）；trust / routines / migration 移回根 crate。多数路径有 re-export。
+- **rebase 结果**：把本地 5 个 fork 提交 rebase 到 e4cf0da26 之上，**零冲突**（上游虽碰过 presets.rs/schema.rs/agent.rs/dispatch.rs/orchestrator/mod.rs，但改的是不同行）。新哈希：b6aecd3b3 / 9cf719aca / e3be43383 / f7544fb58 / e83af0ff6（旧 1c414703 等作废）。本地定制值全部保留（iterations 120/160/200/400、actions 30/30/默认/MAX、channel cap 200、history 100）。`cargo fmt --check` 全仓通过；本地无 linker 未完整编译。
+- **待办**：gitee 强推卡在凭证（非交互无凭据、无 credential helper），需在桌面终端 `git push --force-with-lease gitee master`（推送前远端 `382025635`）。
